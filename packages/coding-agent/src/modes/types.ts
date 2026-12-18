@@ -32,6 +32,7 @@ import type {
 	ExtensionSessionModes,
 	PlanReviewChoice,
 	PlanReviewRequestedEvent,
+	StatusVcsOverride,
 } from "../extensibility/extensions/types";
 import type { Skill } from "../extensibility/skills";
 import type { DialogVim } from "../ui/composer/vim-editor";
@@ -209,6 +210,8 @@ export interface StatusLineModel extends StatusLineView {
 	markActivityEnd(): void;
 	/** An extension status by key (`undefined` removes it). */
 	setHookStatus(key: string, text: string | undefined): void;
+	/** Override the status line's VCS checkout root and/or PR (`undefined` restores the project dir). */
+	setVcsOverride?(override: StatusVcsOverride | undefined): void;
 	/** An ask is waiting for the user's answer. */
 	setAwaitingAnswer(awaiting: boolean): void;
 	/** The collab segment (hosting or joined, participant count); `null` hides it. */

@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Settings } from "../../../../src/config/settings";
 import { SessionStatusLine } from "../../../../src/modes/interactive/status-line";
@@ -112,5 +116,51 @@ describe("session status line", () => {
 		const solo = statusText(makeSession(false, { cost: 2.67, usingSubscription: true }));
 		expect(solo).toContain("2.67");
 		expect(solo).not.toContain("0.41");
+	});
+
+	it("reads branch, dirty state, worktree info, and clickable PR link from setVcsOverride", async () => {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "omp-status-wt-")));
+		const mainDir = join(root, "repo");
+		const wtDir = join(root, "wt-feat");
+		try {
+			execFileSync("git", ["init", "-b", "main", mainDir], { stdio: "ignore" });
+			execFileSync("git", ["-C", mainDir, "config", "user.email", "test@example.com"], { stdio: "ignore" });
+			execFileSync("git", ["-C", mainDir, "config", "user.name", "Test"], { stdio: "ignore" });
+			writeFileSync(join(mainDir, "a.txt"), "hello\n");
+			execFileSync("git", ["-C", mainDir, "add", "a.txt"], { stdio: "ignore" });
+			execFileSync("git", ["-C", mainDir, "commit", "-m", "init"], { stdio: "ignore" });
+			execFileSync("git", ["-C", mainDir, "worktree", "add", "-b", "feat/worktree-status", wtDir], { stdio: "ignore" });
+			writeFileSync(join(wtDir, "a.txt"), "dirty\n");
+
+			const line = statusLines.track(new SessionStatusLine(makeSession()));
+			const seenPrs: Array<{ number: number; url: string } | undefined> = [];
+			const prReady = Promise.withResolvers<void>();
+			line.onPullRequest = pr => {
+				seenPrs.push(pr);
+				if (pr?.number === 12300) prReady.resolve();
+			};
+			const pr = { number: 12300, url: "https://github.com/org/repo/pull/12300" };
+			line.setVcsOverride({ cwd: wtDir, pr });
+
+			// Trigger VCS read and await the async snapshot notification.
+			line.facts();
+			await prReady.promise;
+
+			const segs = statusSegs(line.settings(), line.facts());
+			const gitSeg = segs.find(seg => seg.key === "git");
+			const prSeg = segs.find(seg => seg.key === "pr");
+			const pathSeg = segs.find(seg => seg.key === "path");
+
+			expect(gitSeg?.spans.map(s => s.t).join("")).toBe("feat/worktree-status *1");
+			expect(prSeg?.spans.map(s => s.t).join("")).toBe("#12300");
+			expect(prSeg?.look.pieces.some(p => "href" in p && p.href === pr.url)).toBe(true);
+			expect(pathSeg?.icon).toBe("worktree");
+			expect(seenPrs.at(-1)).toEqual(pr);
+
+			line.setVcsOverride(undefined);
+			expect(seenPrs.at(-1)).toBeUndefined();
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });

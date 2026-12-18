@@ -414,6 +414,11 @@ export type ExtensionApprovalAnswer =
 // (composer hooks, header/footer, widgets, theming, terminal input)
 // and may be invoked from event handlers that have already taken the agent
 // loop's lock — hooks intentionally cannot.
+export interface StatusVcsOverride {
+	readonly cwd?: string;
+	readonly pr?: { readonly number: number; readonly url: string } | null;
+}
+
 export interface ExtensionUIContext {
 	/** True when selector timeouts start only after the dialog is presented. */
 	timeoutStartsOnPresentation?: boolean;
@@ -503,6 +508,8 @@ export interface ExtensionUIContext {
 
 	/** Set status text in the footer/status bar. Pass undefined to clear. */
 	setStatus(key: string, text: string | undefined): void;
+	/** Override the status line's VCS checkout root and/or pull request display. Pass undefined to clear. */
+	setVcsOverride?(override: StatusVcsOverride | undefined): void;
 
 	/** Set the working/loading message shown during streaming. Call with no argument to restore default. */
 	setWorkingMessage(message?: string): void;

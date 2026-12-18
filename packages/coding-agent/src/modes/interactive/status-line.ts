@@ -39,6 +39,7 @@ import {
 	statusModel,
 } from "../../ui/status/facts";
 import { effectiveStatusSettings } from "../../ui/status/segments";
+import type { StatusVcsOverride } from "../../extensibility/extensions/types";
 import type { CollabStatus, StatusLineModel } from "../types";
 import { statusLineHost } from "../status-line-host";
 import type { LoopConditionConfig, LoopLimitRuntime } from "../view-model/status-line/loop";
@@ -183,6 +184,7 @@ export class SessionStatusLine implements StatusLineModel {
 	#vcsGeneration = 0;
 	/** The terminal reads and shows this session's checkout itself (Tern): no git/jj read and no `gh` here. */
 	#checkoutHomed = false;
+	#vcsOverride: StatusVcsOverride | undefined;
 	readonly #defaultBranches = new Map<string, string>();
 	/** Pull request lookups by `cwd\0branch`, each kept for {@link PR_TTL_MS}. */
 	readonly #prs = new Map<string, { at: number; pr: { number: number; url: string } | null }>();
@@ -540,6 +542,38 @@ export class SessionStatusLine implements StatusLineModel {
 		this.refresh();
 	}
 
+	setVcsOverride(override: StatusVcsOverride | undefined): void {
+		const next = override && (override.cwd !== undefined || override.pr !== undefined) ? override : undefined;
+		if (
+			this.#vcsOverride?.cwd === next?.cwd &&
+			this.#vcsOverride?.pr?.number === next?.pr?.number &&
+			this.#vcsOverride?.pr?.url === next?.pr?.url &&
+			(this.#vcsOverride?.pr === null) === (next?.pr === null)
+		) {
+			return;
+		}
+		const cwdChanged = this.#vcsOverride?.cwd !== next?.cwd;
+		this.#vcsOverride = next;
+		if (cwdChanged) {
+			this.invalidateVcs();
+			return;
+		}
+		const snapshot = this.#vcs.peek();
+		if (snapshot) {
+			const pr = next?.pr !== undefined ? next.pr : snapshot.pr;
+			if (pr?.number !== snapshot.pr?.number || pr?.url !== snapshot.pr?.url) {
+				this.#vcs.set({ ...snapshot, pr });
+				const nextPr = pr ?? undefined;
+				if (nextPr?.url !== this.#lastPr?.url) {
+					this.#lastPr = nextPr;
+					this.#onPullRequest?.(nextPr);
+				}
+			}
+		}
+		this.#vcsStale = true;
+		this.refresh();
+	}
+
 	/** Context tokens and window as the bar shows them (the collab host broadcasts these). */
 	contextBreakdown(): { usedTokens: number; contextWindow: number } {
 		const usage = this.#session.getContextUsage();
@@ -792,7 +826,7 @@ export class SessionStatusLine implements StatusLineModel {
 				: {}),
 			...(model?.cost ? { pricingPeriod: getTimeBasedPricingPeriod(model.cost, now) } : {}),
 			autoCompact,
-			cwd: getProjectDir(),
+			cwd: this.#vcsOverride?.cwd ?? getProjectDir(),
 			home: os.homedir(),
 			...vcsFacts,
 			...(segments.includes("hostname") ? { hostname: (shortHostname ??= os.hostname().split(".")[0]) } : {}),
@@ -848,7 +882,7 @@ export class SessionStatusLine implements StatusLineModel {
 		const wantsPath = segments.includes("path");
 		if (!statusLineHost.gitEnabled() || (!wantsGit && !wantsPath)) return {};
 		const snapshot = this.#vcs();
-		const cwd = getProjectDir();
+		const cwd = this.#vcsOverride?.cwd ?? getProjectDir();
 		const wantsPr = segments.includes("pr");
 		// A preset switch can newly show `pr`: the cached snapshot was read without it.
 		// Read again now — the rate-limited stale path would leave the segment empty for seconds.
@@ -901,8 +935,9 @@ export class SessionStatusLine implements StatusLineModel {
 			const active = statusLineHost.resolveActiveRepo(cwd);
 			const gitCwd = active?.repoRoot ?? cwd;
 			const repository = vcs.repoForDisplay(gitCwd) ?? vcs.repo(gitCwd);
+			const overridePr = this.#vcsOverride?.pr;
 			if (!repository) {
-				next = { cwd, branch: null, status: null, pr: null };
+				next = { cwd, branch: null, status: null, pr: overridePr ?? null };
 			} else {
 				const git = repository.asGit();
 				const headBranch = (head: ReturnType<NonNullable<typeof git>["headSync"]> | undefined) =>
@@ -915,9 +950,11 @@ export class SessionStatusLine implements StatusLineModel {
 				const worktree = linkedWorktreeNames(git?.linkedWorktree());
 				// The default branch has no pull request of its own: no lookup for it.
 				const pr =
-					wantsPr && prBranch && prBranch !== "detached" && prBranch !== (await this.#defaultBranch(gitCwd))
-						? await this.#lookupPr(gitCwd, prBranch)
-						: null;
+					overridePr !== undefined
+						? overridePr
+						: wantsPr && prBranch && prBranch !== "detached" && prBranch !== (await this.#defaultBranch(gitCwd))
+							? await this.#lookupPr(gitCwd, prBranch)
+							: null;
 				next = {
 					cwd,
 					branch,

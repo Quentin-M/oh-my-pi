@@ -17,6 +17,7 @@ export function createNoOpUIContext(getLinkClicksAvailable: () => boolean): Exte
 		refreshTranscript: () => {},
 		getLinkClicksAvailable,
 		setStatus: () => {},
+		setVcsOverride: () => {},
 		setWorkingMessage: () => {},
 		setWidget: () => {},
 		setFooter: () => {},
