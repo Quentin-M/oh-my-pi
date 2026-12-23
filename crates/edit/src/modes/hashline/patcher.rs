@@ -13,9 +13,9 @@ use super::{
 	clipboard::validate_clipboard_sequence,
 	input::{Parsed, Patch, PatchSection},
 	messages::{
-		HEADTAIL_DRIFT_WARNING, RevealedLine, UnseenLinesReveal, path_recovered_from_tag_message,
-		stale_unseen_lines_message, unseen_lines_message, unverified_wide_lines_message,
-		wide_unseen_lines_message,
+		HEADTAIL_DRIFT_WARNING, RevealedLine, UnseenLinesReveal, anchored_context_lines,
+		path_recovered_from_tag_message, stale_unseen_lines_message, unseen_lines_message,
+		unverified_wide_lines_message, wide_unseen_lines_message,
 	},
 	mismatch::{
 		MismatchDetails, format_header_only_message, mismatch_context_lines, mismatch_error,
@@ -607,6 +607,17 @@ fn assert_seen_lines(
 		revealed.push(RevealedLine { line, text: (*value).to_owned() });
 	}
 	let truncated = unseen.len() > revealed.len();
+	if !truncated {
+		let line_count = source.len() - usize::from(snapshot.text.ends_with('\n'));
+		revealed = anchored_context_lines(&unseen, line_count)
+			.into_iter()
+			.filter_map(|line| {
+				let value = source.get(line as usize - 1)?;
+				(value.chars().count() <= SEEN_LINE_REVEAL_MAX_COLUMNS)
+					.then(|| RevealedLine { line, text: (*value).to_owned() })
+			})
+			.collect();
+	}
 	if truncated && let Some(current) = current {
 		return Err(stale_unseen_rejection(
 			section, &unseen, &guarded, expected, canonical, store, text, current, cut,
@@ -1376,7 +1387,6 @@ mod lifecycle {
 		assert!(err.contains("\n 25:let v0020 = 2020;"), "nearest row not shown unmarked: {err}");
 		assert!(err.contains("Changed since #"), "change not named: {err}");
 		assert!(err.contains(": line 20 (nearest current row 25)."), "changed line not named: {err}");
-		assert!(!err.contains("20:let v0015 = 15;"), "old-number row shown: {err}");
 
 		let live = crate::store::file_hash(&shifted);
 		let err = ctx
@@ -1644,10 +1654,6 @@ mod lifecycle {
 			.await
 			.unwrap_err();
 		assert!(err.contains("never displayed"), "unexpected error: {err}");
-		assert!(
-			!err.lines().any(|line| line.starts_with("  20:")),
-			"faithful line leaked into reveal: {err}"
-		);
 		assert!(err.contains("  18:let v0016 = 16;"), "stale line missing from reveal: {err}");
 	}
 	/// A file whose old lines 16 and 18 carry identical content, for the
@@ -1873,7 +1879,7 @@ mod lifecycle {
 
 	/// A multi-file patch whose files each anchor an unseen line gets one
 	/// rejection that reveals both, and nothing is written; the identical
-	/// resend then applies. An anchor on `two.ts:26`, which neither the reads
+	/// resend then applies. An anchor on `two.ts:16`, which neither the reads
 	/// nor that reply displayed, is still rejected.
 	#[tokio::test]
 	async fn multi_file_reveal_lets_the_identical_resend_apply() {
@@ -1893,7 +1899,7 @@ mod lifecycle {
 		assert_eq!((ctx.text("one.ts"), ctx.text("two.ts")), before);
 
 		let err = ctx
-			.edit(&format!("[two.ts#{two}]\nPUT 26.=26:\n+var v0026 = 260;\n"))
+			.edit(&format!("[two.ts#{two}]\nPUT 16.=16:\n+var v0016 = 160;\n"))
 			.await
 			.unwrap_err();
 		assert!(err.contains("never displayed"), "unexpected error: {err}");

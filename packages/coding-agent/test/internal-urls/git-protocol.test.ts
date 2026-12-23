@@ -167,6 +167,28 @@ describe("GitProtocolHandler", () => {
 		expect(headRes.content).toContain("Update README on main");
 	});
 
+	it("resolves git://diff/<a>..<b> and git://commit/<sha>:<path>", async () => {
+		const range = await resolve(`git://diff/${initialSha}..${mainSecondSha}`);
+		expect(range.immutable).toBe(true);
+		expect(range.content).toContain("`README.md` (+1 -1)");
+		expect(range.content).toContain("+hello world");
+		expect(range.content).not.toContain("feature.ts");
+
+		const file = await resolve(`git://commit/${initialSha}:README.md`);
+		expect(file.content).toBe("# Demo\nhello\n");
+		expect(file.immutable).toBe(true);
+
+		await expect(resolve("git://diff/nope..HEAD")).rejects.toThrow("could not be resolved");
+		for (const url of [
+			"git://diff/--output=x..HEAD",
+			"git://diff/HEAD..--output=x",
+			"git://commit/-p:README.md",
+			"git://commit/HEAD:--output=x",
+		]) {
+			await expect(resolve(url)).rejects.toThrow("must not start with");
+		}
+	});
+
 	it("resolves git://branch/<name> with slashed branch names, ahead/behind counts, and recent commits", async () => {
 		const res = await resolve("git://branch/feat/unified-selector");
 		expect(res.immutable).toBe(false);

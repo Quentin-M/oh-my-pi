@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use super::{
-	format::HL_FILE_HASH_EXAMPLES,
+	format::{HL_FILE_HASH_EXAMPLES, format_hashline_header},
 	messages::{anchored_context_lines, format_context_rows, json_quote},
 };
 use crate::{
@@ -117,11 +117,14 @@ pub fn format_mismatch_message(details: &MismatchDetails) -> String {
 		let mut lines = vec![
 			format!("Edit rejected{path}: file changed between read and edit."),
 			if details.anchors_relocated {
+				let next = if offer_resend {
+					"Retry under the header below with the line numbers shown there; re-read the file \
+					 with `read` only if the rows you need are not shown."
+				} else {
+					"Re-read the file with `read` and copy its [path#tag] header verbatim."
+				};
 				format!(
-					"Section is bound to #{}, but the current file hashes to #{}. If a prior edit in \
-					 this session modified this file, copy the [path#newhash] header from that edit's \
-					 response; otherwise re-read the file with `read` to refresh the tag before \
-					 retrying.",
+					"Section is bound to #{}, but the current file hashes to #{}. {next}",
 					details.expected_file_hash, details.actual_file_hash
 				)
 			} else {
@@ -174,6 +177,9 @@ pub fn format_mismatch_message(details: &MismatchDetails) -> String {
 	};
 	if !context.is_empty() {
 		lines.push(String::new());
+		if offer_resend && let Some(path) = &details.path {
+			lines.push(format_hashline_header(path, &details.actual_file_hash));
+		}
 		lines.extend(context);
 	}
 	lines.join("\n")

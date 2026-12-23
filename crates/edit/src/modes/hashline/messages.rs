@@ -43,7 +43,7 @@ pub fn json_quote(s: &str) -> String {
 }
 
 /// Lines of context shown either side of a hash mismatch.
-pub const MISMATCH_CONTEXT: u32 = 2;
+pub const MISMATCH_CONTEXT: u32 = 5;
 
 /// Line numbers [`format_anchored_context`] displays: each in-range anchor
 /// ±[`MISMATCH_CONTEXT`], ascending.
@@ -971,8 +971,9 @@ pub fn unverified_wide_lines_message(section_path: &str, wide_lines: &[u32]) -> 
 
 /// Content preview handed to [`unseen_lines_message`].
 ///
-/// `lines` are the unseen anchor lines whose actual file content we surface
-/// inline (from the tagged snapshot the caller matched). `truncated` = true
+/// `lines` are the unseen anchor lines, with their surrounding context when the
+/// reveal is complete, whose actual file content we surface inline (from the
+/// tagged snapshot the caller matched). `truncated` = true
 /// means the anchor range exceeded the inline reveal cap; the caller only
 /// revealed a prefix and the remaining unseen lines still require a range
 /// re-read.
@@ -1027,8 +1028,8 @@ pub fn unseen_lines_message(
 		);
 	}
 	format!(
-		"{header} Actual file content at those lines:\n{preview}\nVerify the content matches what \
-		 you intend to touch, then re-issue the edit with the same \
+		"{header} Actual file content at and around those lines:\n{preview}\nVerify the content \
+		 matches what you intend to touch, then re-issue the edit with the same \
 		 {HL_FILE_PREFIX}path{HL_FILE_HASH_SEP}tag{HL_FILE_SUFFIX} header — a straight retry now \
 		 succeeds without a re-read. If the content does NOT match, fix your line numbers."
 	)
@@ -1123,24 +1124,15 @@ mod tests {
 
 	#[test]
 	fn test_format_anchored_context() {
-		let lines = [
-			"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india",
-			"juliet",
-		];
-		// Anchors at line 2 and 8 with a gap between 4 and 6.
-		let context = format_anchored_context(&[2, 8], &lines);
-		assert_eq!(context, vec![
-			" 1:alpha",
-			"*2:bravo",
-			" 3:charlie",
-			" 4:delta",
-			"...",
-			" 6:foxtrot",
-			" 7:golf",
-			"*8:hotel",
-			" 9:india",
-			" 10:juliet",
-		]);
+		let lines: Vec<String> = (1..=20).map(|n| format!("l{n}")).collect();
+		// Anchors at line 2 and 18: ±5, clamped to the file, with a gap between.
+		let context = format_anchored_context(&[2, 18], &lines);
+		let expected: Vec<String> = (1..=7)
+			.map(|n| format!("{}{n}:l{n}", if n == 2 { '*' } else { ' ' }))
+			.chain(["...".to_string()])
+			.chain((13..=20).map(|n| format!("{}{n}:l{n}", if n == 18 { '*' } else { ' ' })))
+			.collect();
+		assert_eq!(context, expected);
 
 		// Out-of-range anchor ignored.
 		let context_oor = format_anchored_context(&[999], &lines);
@@ -1222,10 +1214,10 @@ mod tests {
 		assert_eq!(
 			msg_reveal,
 			"This edit anchors to lines 5 of src/foo.ts that [src/foo.ts#AB12] never displayed (it \
-			 showed a partial range, a search hit, or a folded summary). Actual file content at \
-			 those lines:\n  5:let x = 1;\nVerify the content matches what you intend to touch, then \
-			 re-issue the edit with the same [path#tag] header — a straight retry now succeeds \
-			 without a re-read. If the content does NOT match, fix your line numbers."
+			 showed a partial range, a search hit, or a folded summary). Actual file content at and \
+			 around those lines:\n  5:let x = 1;\nVerify the content matches what you intend to \
+			 touch, then re-issue the edit with the same [path#tag] header — a straight retry now \
+			 succeeds without a re-read. If the content does NOT match, fix your line numbers."
 		);
 
 		// Truncated reveal

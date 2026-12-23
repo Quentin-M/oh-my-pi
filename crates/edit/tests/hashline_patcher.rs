@@ -182,7 +182,7 @@ async fn tag_from_a_mismatch_reply_covers_only_the_rows_it_displayed() {
 	assert!(writer.requests.lock().is_empty());
 	assert_eq!(workspace.read("a.txt").as_deref(), Some(text.as_str()));
 
-	// Rows the reply displayed (anchor 5 ± 2) are seen.
+	// Rows the reply displayed (anchor 5 ± 5) are seen.
 	workspace
 		.apply_json(&json!({ "input": format!("[a.txt#{tag}]\nPUT 7.=7:\n+Z\n") }), &writer)
 		.await
@@ -957,4 +957,33 @@ async fn refuses_a_repair_whose_kept_row_hides_a_restated_copy() {
 		.to_string();
 	assert!(error.contains("`PUT 2.=4:` rejected"), "{error}");
 	assert_eq!(workspace.read("Stat.tsx").as_deref(), Some(GRID));
+}
+
+#[tokio::test]
+async fn unseen_and_stale_replies_carry_the_header_and_five_context_lines() {
+	let mut workspace = common::Workspace::new(EditMode::Hashline);
+	workspace.config.enforce_seen_lines = true;
+	let text = numbered_lines(30);
+	workspace.write("a.txt", &text);
+	let tag = workspace.snapshot("a.txt", &text, Some(&[1]));
+	let writer = common::DiskWriter::default();
+	// The read tag (unseen line), then one this session never issued.
+	for patch_tag in [tag.as_str(), "0000"] {
+		let error = workspace
+			.apply_json(
+				&json!({ "input": format!("[a.txt#{patch_tag}]\nPUT 20.=20:\n+Y\n") }),
+				&writer,
+			)
+			.await
+			.expect_err("line 20 was never displayed")
+			.to_string();
+		assert!(error.contains(&format!("[a.txt#{tag}]")), "{error}");
+		for line in [15, 20, 25] {
+			assert!(error.contains(&format!("{line}:line {line}")), "{error}");
+		}
+		for line in [14, 26] {
+			assert!(!error.contains(&format!("{line}:line {line}")), "{error}");
+		}
+	}
+	assert!(writer.requests.lock().is_empty());
 }

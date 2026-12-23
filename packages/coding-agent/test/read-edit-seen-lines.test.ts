@@ -135,17 +135,22 @@ describe("grep → edit seen-line guard", () => {
 			"--",
 		]).flat();
 		const source = `${lines.join("\n")}\n`;
-		const file = await write("pairs.txt", source);
-		const output = await grep("a\\d+ = x+\\n  b\\d+", "pairs.txt");
-		const lastShown = rowLine(numberedRows(output).at(-1));
+		const view = async (name: string) => {
+			const file = await write(name, source);
+			const output = await grep("a\\d+ = x+\\n  b\\d+", name);
+			return { file, output, header: headerOf(output), lastShown: rowLine(numberedRows(output).at(-1)) };
+		};
+		const { file, header, lastShown } = await view("pairs.txt");
 		expect(lastShown).toBeGreaterThan(2);
 		expect(lastShown).toBeLessThanOrEqual(lines.length - 3);
 		// The three lines after the last shown row cover a first row, a continuation row, and a `--` context row.
-		for (const line of [lastShown + 1, lastShown + 2, lastShown + 3]) {
-			expect(await put(headerOf(output), line, "cut")).toContain(NEVER_DISPLAYED);
+		// Each probes its own file: a rejection reveals its neighbours, which would then count as seen.
+		for (const offset of [1, 2, 3]) {
+			const probe = await view(`pairs-${offset}.txt`);
+			expect(await put(probe.header, probe.lastShown + offset, "cut")).toContain(NEVER_DISPLAYED);
+			expect(await Bun.file(probe.file).text()).toBe(source);
 		}
-		expect(await Bun.file(file).text()).toBe(source);
-		await put(headerOf(output), 2, "  b0 = 0");
+		await put(header, 2, "  b0 = 0");
 		lines[1] = "  b0 = 0";
 		expect(await Bun.file(file).text()).toBe(`${lines.join("\n")}\n`);
 	});
@@ -164,6 +169,10 @@ it("a stale-tag edit reveals a line the earlier read never displayed, then appli
 	const refused = await put(header, 3, "LINE THREE");
 	expect(refused).toContain(NEVER_DISPLAYED);
 	expect(refused).toContain("3:line 3");
+	// The reply carries the current header and five lines of context either side.
+	expect(refused).toMatch(/\[list\.txt#[0-9A-F]{4}\]/);
+	expect(refused).toContain("8:line 8");
+	expect(refused).not.toContain("9:line 9");
 	expect(await Bun.file(file).text()).toBe(afterFirst);
 	await put(header, 3, "LINE THREE");
 	expect(await Bun.file(file).text()).toBe(afterFirst.replace("line 3\n", "LINE THREE\n"));

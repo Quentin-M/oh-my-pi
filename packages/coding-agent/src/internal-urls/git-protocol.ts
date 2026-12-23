@@ -4,15 +4,17 @@
  * URL shapes:
  * - `git://` — HEAD state, local branches, tags, and recent commits.
  * - `git://commit/<rev>` — commit metadata, diff stats, and bounded patch.
+ * - `git://commit/<rev>:<path>` — a file's content at a commit (`git show <rev>:<path>`).
  * - `git://branch/<name>` — branch tip commit, ahead/behind vs default branch, and recent commits.
  * - `git://tag/<name>` — tag target commit details and co-located tags.
  * - `git://diff` — uncommitted changes (HEAD → working tree); `git://diff/staged` (HEAD → index),
- *   `git://diff/unstaged` (index → working tree), `git://diff/<base>` (merge base with `<base>` → HEAD).
+ *   `git://diff/unstaged` (index → working tree), `git://diff/<base>` (merge base with `<base>` → HEAD),
+ *   `git://diff/<a>..<b>` (`<a>` → `<b>`).
  * - `git://<rev>` — friendly fallback resolving any revision as a commit.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { VcsCommitDetails, VcsDiffOptions, VcsGitRepo, VcsHeadState, VcsNumstatEntry } from "@oh-my-pi/pi-natives";
+import type { VcsCommitDetails, VcsDiffOptions, VcsGitRepo, VcsHeadState, VcsNumstatEntry, VcsShowResult } from "@oh-my-pi/pi-natives";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import gitDoc from "../prompts/internal-urls/git.md" with { type: "text" };
 import { resolveCwd } from "./forge-diff";
@@ -38,6 +40,8 @@ const COMPLETE_TAG_LIMIT = 30;
 type ParsedGitUrl =
 	| { kind: "overview" }
 	| { kind: "commit"; rev: string }
+	| { kind: "file"; rev: string; path: string }
+	| { kind: "range"; from: string; to: string }
 	| { kind: "branch"; name: string }
 	| { kind: "tag"; name: string }
 	| { kind: "diff"; mode: GitDiffMode; base?: string }
@@ -141,6 +145,12 @@ function decodeTargetPath(url: InternalUrl): string {
 	return decodedSegments.join("/");
 }
 
+function rejectOptionLike(...values: string[]): void {
+	for (const value of values) {
+		if (value.startsWith("-")) throw new Error(`Invalid git:// URL: '${value}' must not start with '-'`);
+	}
+}
+
 function parseGitUrl(url: InternalUrl): ParsedGitUrl {
 	const host = url.rawHost || url.hostname;
 	const targetPath = decodeTargetPath(url);
@@ -150,7 +160,13 @@ function parseGitUrl(url: InternalUrl): ParsedGitUrl {
 	const lowered = host.toLowerCase();
 	if (lowered === "commit") {
 		if (!targetPath) throw new Error("Invalid git:// URL: expected git://commit/<rev>");
-		return { kind: "commit", rev: targetPath };
+		const colon = targetPath.indexOf(":");
+		if (colon === -1) return { kind: "commit", rev: targetPath };
+		const rev = targetPath.slice(0, colon);
+		const file = targetPath.slice(colon + 1);
+		if (!rev || !file) throw new Error("Invalid git:// URL: expected git://commit/<rev>:<path>");
+		rejectOptionLike(rev, file);
+		return { kind: "file", rev, path: file };
 	}
 	if (lowered === "branch") {
 		if (!targetPath) throw new Error("Invalid git:// URL: expected git://branch/<name>");
@@ -163,7 +179,13 @@ function parseGitUrl(url: InternalUrl): ParsedGitUrl {
 	if (lowered === "diff") {
 		if (!targetPath) return { kind: "diff", mode: "uncommitted" };
 		if (targetPath === "staged" || targetPath === "unstaged") return { kind: "diff", mode: targetPath };
-		return { kind: "diff", mode: "branch", base: targetPath };
+		const dots = targetPath.indexOf("..");
+		if (dots === -1) return { kind: "diff", mode: "branch", base: targetPath };
+		const from = targetPath.slice(0, dots);
+		const to = targetPath.slice(dots + 2);
+		if (!from || !to || to.startsWith(".")) throw new Error("Invalid git:// URL: expected git://diff/<a>..<b>");
+		rejectOptionLike(from, to);
+		return { kind: "range", from, to };
 	}
 	const rev = host ? (targetPath ? `${host}/${targetPath}` : host) : targetPath;
 	return { kind: "rev", rev };
@@ -392,11 +414,22 @@ async function resolveDiff(
 		}
 	}
 
+	return renderDiff(repo, options, heading, url, false, signal);
+}
+
+async function renderDiff(
+	repo: VcsGitRepo,
+	options: VcsDiffOptions,
+	heading: string,
+	url: InternalUrl,
+	immutable: boolean,
+	signal: AbortSignal | undefined,
+): Promise<InternalResource> {
 	const stats = await repo.numstat(options, signal).catch(() => [] as VcsNumstatEntry[]);
 	const lines: string[] = [`# ${heading}`, ""];
 	if (stats.length === 0) {
 		lines.push("No changes.");
-		return buildResource(url, lines.join("\n"), { immutable: false });
+		return buildResource(url, lines.join("\n"), { immutable });
 	}
 	lines.push(...formatNumstat(stats));
 
@@ -409,7 +442,61 @@ async function resolveDiff(
 		lines.push("", "[Patch exceeds 256 KiB; stats only. Read individual files for details.]");
 		notes.push("Patch omitted: larger than 256 KiB");
 	}
-	return buildResource(url, lines.join("\n"), { immutable: false, notes });
+	return buildResource(url, lines.join("\n"), { immutable, notes });
+}
+
+async function resolveRange(
+	repo: VcsGitRepo,
+	from: string,
+	to: string,
+	url: InternalUrl,
+	signal: AbortSignal | undefined,
+): Promise<InternalResource> {
+	const [base, head] = await Promise.all(
+		[from, to].map(async rev => {
+			try {
+				return (await repo.commitDetails(rev, signal)).sha;
+			} catch (err) {
+				const message = err instanceof Error ? err.message : String(err);
+				throw new Error(`Git commit '${rev}' could not be resolved: ${message}`);
+			}
+		}),
+	);
+	return renderDiff(
+		repo,
+		{ base, head },
+		`Changes \`${from}\` → \`${to}\``,
+		url,
+		FULL_SHA_RE.test(from) && FULL_SHA_RE.test(to),
+		signal,
+	);
+}
+
+async function resolveFileAtCommit(
+	repo: VcsGitRepo,
+	rev: string,
+	file: string,
+	url: InternalUrl,
+	signal: AbortSignal | undefined,
+): Promise<InternalResource> {
+	let shown: VcsShowResult;
+	try {
+		shown = await repo.showBlob(`${rev}:${file}`, MAX_COMMIT_PATCH_BYTES, signal);
+	} catch (err) {
+		const message = err instanceof Error ? err.message : String(err);
+		throw new Error(`Git file '${file}' at '${rev}' could not be read: ${message}`);
+	}
+	if (shown.data.includes(0)) throw new Error(`Git file '${file}' at '${rev}' is binary`);
+	const content = shown.data.toString("utf8");
+	const resource: InternalResource = {
+		url: url.rawHref ?? url.href,
+		content,
+		contentType: "text/plain",
+		size: Buffer.byteLength(content, "utf-8"),
+		immutable: FULL_SHA_RE.test(rev),
+	};
+	if (shown.truncated) resource.notes = ["File truncated at 256 KiB"];
+	return resource;
 }
 
 async function resolveDefaultBaseRef(
@@ -565,6 +652,10 @@ export class GitProtocolHandler implements ProtocolHandler {
 				return resolveTag(repo, parsed.name, url, signal);
 			case "diff":
 				return resolveDiff(repo, parsed.mode, parsed.base, url, signal);
+			case "range":
+				return resolveRange(repo, parsed.from, parsed.to, url, signal);
+			case "file":
+				return resolveFileAtCommit(repo, parsed.rev, parsed.path, url, signal);
 		}
 	}
 
