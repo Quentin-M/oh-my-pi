@@ -3409,6 +3409,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			onResponse: this.#onResponse,
 			onSseEvent: this.#onSseEvent,
 			isDisposed: () => this.#isDisposed,
+			hasRunningJobs: () => this.hasRunningJobs(),
 			abortInProgress: () => this.#abortInProgress,
 			planModeState: () => this.#planModeState,
 			clientBridge: () => this.#clientBridge,
@@ -4158,6 +4159,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 *  flag was never set OR was already consumed by `#handleAgentEvent`. */
 	clearPlanInternalAbortPending(): void {
 		this.#planInternalAbortPending = false;
+	}
+
+	/** Whether this agent owns a background job that is still running. */
+	hasRunningJobs(): boolean {
+		const manager = this.#asyncJobManager;
+		if (!manager) return false;
+		return manager.getRunningJobs(this.#agentId ? { ownerId: this.#agentId } : undefined).length > 0;
 	}
 
 	getAsyncJobSnapshot(options?: { recentLimit?: number }): AsyncJobSnapshot | null {

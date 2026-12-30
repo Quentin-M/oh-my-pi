@@ -65,7 +65,7 @@ const advisorEntrySchema = type({
 	name: "string",
 	"model?": "string",
 	"tools?": "string[]",
-	"reviewMode?": "'turn' | 'agent-end'",
+	"reviewMode?": "'turn' | 'agent-end' | 'task-end'",
 	"reviewInterval?": reviewIntervalSchema,
 	"syncBacklog?": syncBacklogEntrySchema,
 	"instructions?": "string",

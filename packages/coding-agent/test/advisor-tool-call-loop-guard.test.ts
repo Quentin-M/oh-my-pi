@@ -136,15 +136,16 @@ describe("advisor tool-call loop guard", () => {
 			repeats?: number;
 			configs?: AdvisorConfig[];
 			primaryToolSteps?: number;
+			primaryTool?: "read" | "write";
 			advice?: AdviceArgs[] | ((context: Context) => AdviceArgs | undefined);
 		} = {},
 	): { advisor: Agent; contexts: Context[]; reviewStarts: Context[] } {
-		const { repeats = 8, primaryToolSteps = 0, advice } = options;
+		const { repeats = 8, primaryToolSteps = 0, primaryTool = "read", advice } = options;
 		const primaryMock = createMockModel({
 			provider: "anthropic",
 			responses: [
 				...Array.from({ length: primaryToolSteps }, (_, index) => ({
-					content: [{ ...READ_MISSING, id: `primary-read-${index}` }],
+					content: [{ ...READ_MISSING, name: primaryTool, id: `primary-read-${index}` }],
 				})),
 				...Array.from({ length: 3 }, () => ({ content: ["primary complete"] })),
 			],
@@ -184,7 +185,7 @@ describe("advisor tool-call loop guard", () => {
 			authStorage,
 			dir: tempDir,
 			primary: primaryMock,
-			tools: primaryToolSteps > 0 ? [failingReadTool] : [],
+			tools: primaryToolSteps > 0 ? [{ ...failingReadTool, name: primaryTool }] : [],
 			settings: { "advisor.syncBacklog": "1", ...options.settings },
 			advisorTools: fixedAdvisorTools(failingReadTool),
 			advisorStreamFn,
@@ -560,6 +561,35 @@ describe("advisor tool-call loop guard", () => {
 		const delivered = JSON.stringify(contexts[0]!.messages);
 		expect(delivered).toContain("inspect missing file");
 		expect(delivered).toContain("ENOENT: no such file or directory");
+	});
+
+	describe("task-end review", () => {
+		const configs: AdvisorConfig[] = [{ name: "Final reviewer", reviewMode: "task-end" }];
+
+		it("skips a yield that changed nothing", async () => {
+			const { reviewStarts } = createAdvisor({ repeats: 0, configs, primaryToolSteps: 1 });
+			await promptAndCatchUp("inspect missing file");
+			expect(reviewStarts).toHaveLength(0);
+		});
+
+		it("reviews edited work once, then stays quiet until the next edit", async () => {
+			const { reviewStarts } = createAdvisor({ repeats: 0, configs, primaryToolSteps: 1, primaryTool: "write" });
+			await promptAndCatchUp("change the file");
+			expect(reviewStarts).toHaveLength(1);
+			await promptAndCatchUp("explain it");
+			expect(reviewStarts).toHaveLength(1);
+		});
+
+		it("holds the review while a background job runs, then delivers it", async () => {
+			const { reviewStarts } = createAdvisor({ repeats: 0, configs, primaryToolSteps: 1, primaryTool: "write" });
+			const running = spyOn(live(), "hasRunningJobs").mockReturnValue(true);
+			await promptAndCatchUp("change the file");
+			expect(reviewStarts).toHaveLength(0);
+			running.mockReturnValue(false);
+			await promptAndCatchUp("the job finished");
+			expect(reviewStarts).toHaveLength(1);
+			expect(JSON.stringify(reviewStarts[0]!.messages)).toContain("change the file");
+		});
 	});
 
 	it("expires interruption immunity across tool-loop steps even for an agent-end reviewer", async () => {

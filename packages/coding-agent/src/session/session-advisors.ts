@@ -268,6 +268,8 @@ export function planAdvisorUsageLimitWait(args: AdvisorUsageLimitWaitArgs): numb
  */
 const ADVISOR_BOUNDARY_GUIDANCE = advisorBoundaryGuidance.trim();
 const ADVISOR_BOUNDARY_GUIDANCE_TURNS = 50;
+/** Tools whose calls leave work for a `task-end` advisor to review. */
+const WORK_TOOLS: ReadonlySet<string> = new Set(["edit", "write", "ast_edit", "task"]);
 
 /**
  * Last genuine user-turn initiator in the transcript. Agent-attributed
@@ -559,6 +561,8 @@ export interface SessionAdvisorsHost {
 	onSseEvent: SimpleStreamOptions["onSseEvent"] | undefined;
 	isDisposed(): boolean;
 	abortInProgress(): boolean;
+	/** Whether this agent still owns a running background job, so a yield is a pause and not the end of its task. */
+	hasRunningJobs(): boolean;
 	planModeState(): PlanModeState | undefined;
 	clientBridge(): ClientBridge | undefined;
 	getJudge?(purpose: string, settingsOverride?: Settings): Judge | undefined;
@@ -713,6 +717,10 @@ export class SessionAdvisors {
 		if (this.#advisorEnabled) this.#buildAdvisorRuntime();
 	}
 
+	/** Primary turns so far that changed files or delegated work, and how many of them each advisor's last review covered. */
+	#workTurns = 0;
+	readonly #reviewedWorkTurns = new WeakMap<ActiveAdvisor, number>();
+
 	/** Queues eligible primary updates for each live advisor. */
 	async onPrimaryTurnEnd(
 		messages: AgentMessage[],
@@ -724,6 +732,10 @@ export class SessionAdvisors {
 		// Delivery state follows primary boundaries even when review cadence skips a callback.
 		this.#advisorPrimaryWillContinue = willContinue === true;
 		this.#advisorPrimaryTurnsCompleted++;
+		const lastAssistant = messages.findLast(message => message.role === "assistant");
+		if (lastAssistant?.content.some(block => block.type === "toolCall" && WORK_TOOLS.has(block.name))) {
+			this.#workTurns++;
+		}
 		// Marks the terminal-boundary window (flush + catch-up wait) for
 		// #routeAdvice: the loop still reports isStreaming here, but the turn IS
 		// final, so non-blocker notes must preserve instead of steering a fresh
@@ -767,13 +779,18 @@ export class SessionAdvisors {
 				// them. Cadence only decides whether the capture is sent or held; an
 				// advisor continuation holds it without advancing cadence.
 				const reviewMode = advisor.reviewMode ?? defaultReviewMode;
-				const eligible = !advisorContinuation && !(reviewMode === "agent-end" && willContinue === true);
+				const paused =
+					(reviewMode !== "turn" && willContinue === true) ||
+					(reviewMode === "task-end" &&
+						(this.#host.hasRunningJobs() || (this.#reviewedWorkTurns.get(advisor) ?? 0) === this.#workTurns));
+				const eligible = !advisorContinuation && !paused;
 				if (eligible) advisor.eligibleUpdates++;
 				const owed = advisorContinuation && terminalBoundary && advisor.reviewOwed;
 				if (terminalBoundary) advisor.reviewOwed = false;
 				const scheduled =
 					owed || (eligible && advisor.eligibleUpdates % (advisor.reviewInterval ?? defaultReviewInterval) === 0);
 				if (scheduled) {
+					this.#reviewedWorkTurns.set(advisor, this.#workTurns);
 					scheduledAdvisors ??= [];
 					scheduledAdvisors.push(advisor);
 					advisor.pendingCoveredTurn = this.#advisorPrimaryTurnsCompleted;
@@ -1202,11 +1219,7 @@ export class SessionAdvisors {
 			}
 			// Roster entries default to every-turn review; the roster-less default
 			// advisor leaves both unset and follows the cadence settings live.
-			const reviewMode: AdvisorReviewMode | undefined = legacy
-				? undefined
-				: config.reviewMode === "agent-end"
-					? "agent-end"
-					: "turn";
+			const reviewMode: AdvisorReviewMode | undefined = legacy ? undefined : (config.reviewMode ?? "turn");
 			const configuredReviewInterval = config.reviewInterval;
 			const reviewInterval = legacy
 				? undefined
