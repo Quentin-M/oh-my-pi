@@ -94,10 +94,15 @@ export const cfgAdvisorReviewMode = register({
 		group: "Advisor",
 		label: "Advisor Review Mode",
 		description:
-			"Default advisor cadence when no WATCHDOG.yml roster is present. turn reviews every primary turn; agent-end reviews only final yields.",
+			"Default advisor cadence when no WATCHDOG.yml roster is present. turn reviews every primary turn; agent-end reviews only final yields; task-end only those with new edits and no running jobs.",
 		options: [
 			{ value: "turn", label: "Every turn", description: "Review every primary update (tool-call round)." },
 			{ value: "agent-end", label: "Agent end", description: "Review only at final yields (once per run)." },
+			{
+				value: "task-end",
+				label: "Task end",
+				description: "Review final yields that follow new edits, once no background job runs.",
+			},
 		],
 		condition: "advisorEnabled",
 	},

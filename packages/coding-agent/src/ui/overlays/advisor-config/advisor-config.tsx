@@ -302,7 +302,9 @@ export function AdvisorConfigOverlay(props: AdvisorConfigOverlayProps): JSXNode 
 			description:
 				mode === "turn"
 					? "Review every primary turn (tool-call round)."
-					: "Review only at agent end (once per run).",
+					: mode === "agent-end"
+						? "Review only at agent end (once per run)."
+						: "Review at agent end after new edits, once no background job runs.",
 		}));
 	};
 
@@ -589,7 +591,8 @@ export function AdvisorConfigOverlay(props: AdvisorConfigOverlayProps): JSXNode 
 			case "review-mode":
 				edit(doc => {
 					const advisor = doc.advisors[current.index];
-					if (advisor) advisor.reviewMode = item.value === "turn" ? undefined : "agent-end";
+					const mode = ADVISOR_REVIEW_MODES.find(m => m === item.value);
+					if (advisor) advisor.reviewMode = mode === "turn" ? undefined : mode;
 				});
 				showDetail(current.index);
 				return;
@@ -1059,7 +1062,7 @@ export function AdvisorConfigOverlay(props: AdvisorConfigOverlayProps): JSXNode 
 				{
 					id: "reviewMode",
 					label: "Review mode",
-					hint: "turn reviews every primary turn; agent-end reviews only final yields.",
+					hint: "turn reviews every primary turn; agent-end reviews only final yields; task-end only those with new edits and no running jobs.",
 					changed: advisor.reviewMode !== undefined ? true : undefined,
 					control: {
 						k: "choice",
